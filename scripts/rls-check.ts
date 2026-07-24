@@ -11,6 +11,7 @@ import {
   type RealtimePostgresChangesPayload,
   type SupabaseClient,
 } from "@supabase/supabase-js";
+import { createHash } from "node:crypto";
 import type { Database } from "../web/src/types/database";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -63,6 +64,7 @@ function assert(condition: boolean, label: string, reason: string): void {
 interface ClinicFixtures {
   clinicAId: string;
   clinicBId: string;
+  clinicAVisitId: string;
   clinicBVisitId: string;
 }
 
@@ -91,6 +93,16 @@ async function loadFixtures(
     );
   }
 
+  const { data: visitA, error: visitAErr } = await admin
+    .from("visits")
+    .select("id")
+    .eq("clinic_id", clinicA.id)
+    .limit(1)
+    .single();
+  if (visitAErr || !visitA) {
+    throw new Error(`Could not find a seeded visit for "${CLINIC_A_NAME}".`);
+  }
+
   const { data: visitB, error: visitBErr } = await admin
     .from("visits")
     .select("id")
@@ -104,6 +116,7 @@ async function loadFixtures(
   return {
     clinicAId: clinicA.id,
     clinicBId: clinicB.id,
+    clinicAVisitId: visitA.id,
     clinicBVisitId: visitB.id,
   };
 }
@@ -125,7 +138,9 @@ async function signIn(
 async function runChecksAsOperator(
   operatorLabel: string,
   client: SupabaseClient<Database>,
+  admin: SupabaseClient<Database>,
   ownClinicId: string,
+  ownClinicVisitId: string,
   otherClinicId: string,
   otherClinicVisitId: string,
 ): Promise<void> {
@@ -198,14 +213,61 @@ async function runChecksAsOperator(
     );
   }
 
-  // ---- share_links: no policy at all ----
+  // ---- share_links: no select policy for authenticated, paired with a
+  // real control row ----
+  // A bare "selecting share_links returns zero rows" assertion is not
+  // proof of anything when the table is empty -- it would pass identically
+  // whether the policy is correctly absent or simply missing by accident.
+  // Insert a real row via the service role first (which DOES have a
+  // read path, unlike any authenticated client), confirm the admin client
+  // can read it back, THEN confirm the signed-in operator gets zero rows
+  // for the exact same row that demonstrably exists.
   {
-    const { data, error } = await client.from("share_links").select("id");
-    assert(
-      !error && !!data && data.length === 0,
-      tag("selecting share_links returns zero rows"),
-      error ? error.message : `expected 0 rows, got ${data?.length ?? -1}`,
-    );
+    const tokenHash = createHash("sha256")
+      .update(`rls-check-${operatorLabel}-${Date.now()}-${Math.random()}`)
+      .digest("hex");
+    const { data: inserted, error: insertError } = await admin
+      .from("share_links")
+      .insert({
+        clinic_id: ownClinicId,
+        visit_id: ownClinicVisitId,
+        token_hash: tokenHash,
+        expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      })
+      .select("id")
+      .single();
+
+    if (insertError || !inserted) {
+      fail(
+        tag("share_links control row (admin insert)"),
+        insertError?.message ?? "insert returned no row",
+      );
+    } else {
+      const { data: adminRead, error: adminReadError } = await admin
+        .from("share_links")
+        .select("id")
+        .eq("id", inserted.id);
+      assert(
+        !adminReadError && !!adminRead && adminRead.length === 1,
+        tag("service role CAN read the share_links control row"),
+        adminReadError
+          ? adminReadError.message
+          : `expected 1 row, got ${adminRead?.length ?? -1} -- control itself is broken`,
+      );
+
+      const { data: operatorRead, error: operatorReadError } = await client
+        .from("share_links")
+        .select("id");
+      assert(
+        !operatorReadError && !!operatorRead && operatorRead.length === 0,
+        tag("operator reads zero rows from share_links despite a real row existing"),
+        operatorReadError
+          ? operatorReadError.message
+          : `expected 0 rows, got ${operatorRead?.length ?? -1}`,
+      );
+
+      await admin.from("share_links").delete().eq("id", inserted.id);
+    }
   }
 
   // ---- audit_log: insert allowed, update/delete rejected ----
@@ -514,7 +576,9 @@ async function main(): Promise<void> {
   await runChecksAsOperator(
     "operator-a",
     clientA,
+    admin,
     fixtures.clinicAId,
+    fixtures.clinicAVisitId,
     fixtures.clinicBId,
     fixtures.clinicBVisitId,
   );
@@ -528,25 +592,15 @@ async function main(): Promise<void> {
   );
   await clientA.auth.signOut();
 
-  // Reload fixtures for the reverse direction: operator B's "other clinic"
-  // is A, so we need a visit fixture that belongs to clinic A.
-  const { data: visitA, error: visitAErr } = await admin
-    .from("visits")
-    .select("id")
-    .eq("clinic_id", fixtures.clinicAId)
-    .limit(1)
-    .single();
-  if (visitAErr || !visitA) {
-    throw new Error(`Could not find a seeded visit for "${CLINIC_A_NAME}".`);
-  }
-
   const clientB = await signIn(OPERATOR_B_EMAIL, seedPasswordB!);
   await runChecksAsOperator(
     "operator-b",
     clientB,
+    admin,
     fixtures.clinicBId,
+    fixtures.clinicBVisitId,
     fixtures.clinicAId,
-    visitA.id,
+    fixtures.clinicAVisitId,
   );
   await runRealtimeIsolationCheck(
     "operator-b",

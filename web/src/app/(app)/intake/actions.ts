@@ -150,6 +150,7 @@ export async function submitIntake(
       news2_score: assessment.news2Score,
       is_partial_score: assessment.isPartialScore,
       rules_triggered: assessment.rulesTriggered,
+      caveats: assessment.caveats,
       requires_manual_review: assessment.requiresManualReview,
       rationale,
     })

@@ -11,6 +11,7 @@ import {
   type BandGroup,
 } from "@/lib/queue/display";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
+import { ShareLinkPanel } from "@/components/share-link-panel";
 import type { QueueRow } from "@/types/database";
 
 const DEBOUNCE_MS = 500;
@@ -210,16 +211,19 @@ function QueueRowCard({
         </div>
       </div>
 
-      <button
-        type="button"
-        onClick={handleAdvance}
-        disabled={pending}
-        className="w-fit shrink-0 rounded bg-foreground px-3 py-1.5 text-xs font-medium text-background disabled:opacity-50"
-      >
-        {/* v_queue only ever contains status = 'waiting' rows, so the only
-            transition a queue row can offer is into in_consult. */}
-        {pending ? "Working…" : "Start consult"}
-      </button>
+      <div className="flex shrink-0 flex-col items-start gap-2 sm:items-end">
+        <button
+          type="button"
+          onClick={handleAdvance}
+          disabled={pending}
+          className="w-fit shrink-0 rounded bg-foreground px-3 py-1.5 text-xs font-medium text-background disabled:opacity-50"
+        >
+          {/* v_queue only ever contains status = 'waiting' rows, so the only
+              transition a queue row can offer is into in_consult. */}
+          {pending ? "Working…" : "Start consult"}
+        </button>
+        <ShareLinkPanel visitId={row.visit_id} />
+      </div>
     </div>
   );
 }

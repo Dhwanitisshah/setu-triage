@@ -87,6 +87,8 @@ export type TriageResultRow = {
   news2_score: number | null;
   is_partial_score: boolean;
   rules_triggered: unknown[];
+  /** e.g. "paediatric", "obstetric", "spinal-cord-injury". docs/TRIAGE_BANDS.md §3. */
+  caveats: unknown[];
   model_score: number | null;
   model_version: string | null;
   rationale: string | null;
