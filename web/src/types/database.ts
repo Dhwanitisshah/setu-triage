@@ -182,7 +182,12 @@ export type Database = {
       };
       share_links: {
         Row: ShareLinkRow;
-        Insert: Partial<Omit<ShareLinkRow, "id" | "created_at">> &
+        // "id" is deliberately NOT omitted here (unlike every other table's
+        // Insert type): share_links has no SELECT policy for authenticated
+        // users, so a client-side insert can never chain .select() to read
+        // the generated id back -- the caller must generate and supply it
+        // (see web/src/app/(app)/queue/share-actions.ts).
+        Insert: Partial<Omit<ShareLinkRow, "created_at">> &
           Pick<ShareLinkRow, "clinic_id" | "visit_id" | "token_hash" | "expires_at">;
         Update: Partial<ShareLinkRow>;
         Relationships: [];

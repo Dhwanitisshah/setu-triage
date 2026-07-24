@@ -9,6 +9,16 @@
 // The raw token is generated here, handed back to the caller once in the
 // returned URL, and never stored or logged again -- only its SHA-256 hash
 // is persisted (web/src/lib/share/token.ts).
+//
+// share_links deliberately has no SELECT policy for authenticated users
+// (supabase/migrations/0001_init.sql), so an insert here must never chain
+// .select() -- PostgREST turns that into INSERT ... RETURNING, and Postgres
+// RLS requires the RETURNING projection to itself pass a SELECT policy on
+// top of the INSERT policy's WITH CHECK, which would fail with the same
+// "violates row-level security policy" error despite the insert itself
+// being fully authorized. Generating the id client-side avoids ever
+// needing the row back.
+import { randomUUID } from "node:crypto";
 import { headers } from "next/headers";
 import { getCurrentUser } from "@/lib/auth";
 import { clampExpiryMinutes, DEFAULT_EXPIRY_MINUTES, generateToken, hashToken } from "@/lib/share/token";
@@ -48,21 +58,19 @@ export async function createShareLink(
   const rawToken = generateToken();
   const tokenHash = hashToken(rawToken);
   const expiresAt = new Date(Date.now() + minutes * 60_000).toISOString();
+  const shareLinkId = randomUUID();
 
-  const { data: link, error: insertError } = await supabase
-    .from("share_links")
-    .insert({
-      clinic_id: visit.clinic_id,
-      visit_id: visit.id,
-      token_hash: tokenHash,
-      expires_at: expiresAt,
-      created_by: user.id,
-    })
-    .select("id")
-    .single();
+  const { error: insertError } = await supabase.from("share_links").insert({
+    id: shareLinkId,
+    clinic_id: visit.clinic_id,
+    visit_id: visit.id,
+    token_hash: tokenHash,
+    expires_at: expiresAt,
+    created_by: user.id,
+  });
 
-  if (insertError || !link) {
-    return { ok: false, error: insertError?.message ?? "Failed to create the share link." };
+  if (insertError) {
+    return { ok: false, error: insertError.message };
   }
 
   const { error: auditError } = await supabase.from("audit_log").insert({
@@ -70,13 +78,13 @@ export async function createShareLink(
     actor: user.id,
     action: "share_link.create",
     entity: "share_links",
-    entity_id: link.id,
+    entity_id: shareLinkId,
     // Never the token: only the visit and the expiry it was created with.
     payload: { visit_id: visit.id, expires_at: expiresAt },
   });
 
   if (auditError) {
-    await supabase.from("share_links").delete().eq("id", link.id);
+    await supabase.from("share_links").delete().eq("id", shareLinkId);
     return { ok: false, error: auditError.message };
   }
 
