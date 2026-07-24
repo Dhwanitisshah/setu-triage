@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useActionState, useState } from "react";
 import { initialIntakeActionState, type IntakeActionState } from "@/app/(app)/intake/action-state";
 import { submitIntake } from "@/app/(app)/intake/actions";
@@ -256,7 +257,15 @@ function IntakeResult({
 
   return (
     <div className="flex max-w-2xl flex-col gap-4 p-8">
-      <h1 className="text-lg font-semibold">Visit recorded</h1>
+      <div className="flex items-center justify-between gap-4">
+        <h1 className="text-lg font-semibold">Visit recorded</h1>
+        <Link
+          href="/queue"
+          className="w-fit shrink-0 rounded bg-foreground px-4 py-2 text-sm font-medium text-background"
+        >
+          Back to queue
+        </Link>
+      </div>
 
       <div className="flex flex-col gap-1 text-sm">
         <p>
