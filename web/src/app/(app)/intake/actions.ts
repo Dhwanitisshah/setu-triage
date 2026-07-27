@@ -4,6 +4,7 @@
 // client exclusively — never the service-role client — so every write is
 // still constrained by the same clinic-membership policies a browser
 // request would be, even though this code runs on the server.
+import { after } from "next/server";
 import { getCurrentUser, getUserClinics } from "@/lib/auth";
 import {
   parseIntakeForm,
@@ -11,9 +12,18 @@ import {
   toVitalsInput,
   type IntakeFormInput,
 } from "@/lib/intake/schema";
+import { generateAndStoreSummary } from "@/lib/summary/run";
 import { createSupabaseRscClient } from "@/lib/supabase/rsc";
 import { assess } from "@/lib/triage/rules-engine";
 import type { IntakeActionState } from "./action-state";
+
+// Phase 8 AI summary is gated behind this flag until docs/DPDP.md documents
+// the Groq processor disclosure and DPA gap (docs/AI_SUMMARY_PHASE8.md §7)
+// -- see that doc for why the flag, not just an unset GROQ_API_KEY, is the
+// gate: a key can be present in a dev .env for testing generate.ts against
+// synthetic seed data without that meaning real patient data is cleared to
+// cross the boundary yet.
+const AI_SUMMARY_ENABLED = process.env.AI_SUMMARY_ENABLED === "true";
 
 function errorState(formError: string, fieldErrors: Record<string, string[]> = {}): IntakeActionState {
   return { status: "error", formError, fieldErrors };
@@ -178,6 +188,18 @@ export async function submitIntake(
     await supabase.from("triage_results").delete().eq("id", triageResult.id);
     await rollbackAll();
     return errorState(auditError.message);
+  }
+
+  // Best-effort, strictly downstream of the committed decision above --
+  // its own failure must never roll back or block the triage result that
+  // already exists. See docs/AI_SUMMARY_PHASE8.md §1: 'pending' is written
+  // and committed here, before after() is scheduled, so a record viewed in
+  // the gap reads 'pending' honestly rather than showing nothing; the
+  // after() callback only ever makes the terminal 'ok'/'failed' write.
+  if (AI_SUMMARY_ENABLED) {
+    await supabase.from("triage_results").update({ ai_summary_status: "pending" }).eq("id", triageResult.id);
+    const summaryIds = { clinicId, patientId, visitId, triageResultId: triageResult.id };
+    after(() => generateAndStoreSummary(summaryIds));
   }
 
   return { status: "success", visitId, assessment };

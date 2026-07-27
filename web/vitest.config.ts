@@ -14,6 +14,7 @@ export default defineConfig({
       "src/lib/queue/**/*.test.ts",
       "src/lib/share/**/*.test.ts",
       "src/lib/dpdp/**/*.test.ts",
+      "src/lib/summary/**/*.test.ts",
     ],
     coverage: {
       provider: "v8",
@@ -30,6 +31,10 @@ export default defineConfig({
         "src/lib/share/audit.ts",
         "src/lib/dpdp/erasure.ts",
         "src/lib/dpdp/export.ts",
+        "src/lib/summary/payload.ts",
+        "src/lib/summary/prompt.ts",
+        "src/lib/summary/generate.ts",
+        "src/lib/summary/staleness.ts",
       ],
       reporter: ["text", "text-summary"],
     },

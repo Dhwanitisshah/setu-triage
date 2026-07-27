@@ -63,6 +63,9 @@ const triageResult: TriageResultRow = {
   model_version: null,
   rationale: null,
   requires_manual_review: false,
+  ai_summary: null,
+  ai_summary_status: "skipped",
+  ai_generated_at: null,
   created_at: "2026-01-02T00:06:00.000Z",
 };
 

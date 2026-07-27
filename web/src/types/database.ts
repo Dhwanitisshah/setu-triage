@@ -25,6 +25,8 @@ export type Consciousness =
 
 export type DecidedBy = "rules" | "model" | "manual";
 
+export type AiSummaryStatus = "pending" | "ok" | "failed" | "skipped";
+
 export type ClinicRow = {
   id: string;
   name: string;
@@ -97,6 +99,10 @@ export type TriageResultRow = {
   model_version: string | null;
   rationale: string | null;
   requires_manual_review: boolean;
+  /** Phase 8 AI summary. See the column comments in supabase/migrations/0011_ai_summary.sql -- ai_summary_status = 'pending' is not a liveness guarantee, see docs/AI_SUMMARY_PHASE8.md and web/src/lib/summary/staleness.ts. */
+  ai_summary: string | null;
+  ai_summary_status: AiSummaryStatus;
+  ai_generated_at: string | null;
   created_at: string;
 };
 
