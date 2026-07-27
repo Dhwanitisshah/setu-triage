@@ -46,6 +46,10 @@ export type PatientRow = {
   sex: Sex | null;
   consent_given_at: string;
   consent_withdrawn_at: string | null;
+  /** DPDP right to erasure: set when erasure was requested, before the (irreversible) deletion runs. supabase/migrations/0008_dpdp_consent_lifecycle.sql. */
+  erasure_requested_at: string | null;
+  /** DPDP right to erasure: documents the obligation, but is never observed non-null in practice -- erasure deletes this row. See the column comment in 0008_dpdp_consent_lifecycle.sql. */
+  erased_at: string | null;
   created_at: string;
 };
 
@@ -122,6 +126,7 @@ export type AuditLogRow = {
 export type QueueRow = {
   visit_id: string;
   clinic_id: string;
+  patient_id: string;
   full_name: string;
   age: number | null;
   sex: Sex | null;
@@ -133,6 +138,8 @@ export type QueueRow = {
   requires_manual_review: boolean | null;
   /** True when a triage_results row exists (even with band = null, i.e. unbanded). */
   triaged: boolean;
+  /** True when the patient has withdrawn consent -- still shown in the queue, but flagged (docs/DPDP.md). */
+  consent_withdrawn: boolean;
 };
 
 export type Database = {
@@ -210,6 +217,21 @@ export type Database = {
       views_missing_security_invoker: {
         Args: Record<string, never>;
         Returns: string[];
+      };
+      /** SECURITY DEFINER accessor for a patient's full share_links history (used, unused, revoked alike) -- see supabase/migrations/0008_dpdp_consent_lifecycle.sql. share_links has no select policy at all (0009_share_links_select_unworkable.sql), so this is the only read path. */
+      get_patient_share_links: {
+        Args: { p_patient_id: string };
+        Returns: ShareLinkRow[];
+      };
+      /** SECURITY DEFINER: revokes every still-live (unused, unrevoked) share_link across a patient's visits in one statement and returns exactly which rows were revoked -- see supabase/migrations/0010_share_links_security_definer_writes.sql. share_links has no update policy for authenticated at all; a bare UPDATE would silently affect zero rows. */
+      revoke_patient_share_links: {
+        Args: { p_patient_id: string };
+        Returns: ShareLinkRow[];
+      };
+      /** SECURITY DEFINER: deletes every share_link (used, unused, revoked alike) across a patient's visits -- used by DPDP erasure. See supabase/migrations/0010_share_links_security_definer_writes.sql. share_links has no delete policy for authenticated at all; a bare DELETE would silently affect zero rows. */
+      delete_patient_share_links: {
+        Args: { p_patient_id: string };
+        Returns: ShareLinkRow[];
       };
     };
   };

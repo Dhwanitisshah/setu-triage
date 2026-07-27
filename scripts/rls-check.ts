@@ -213,60 +213,340 @@ async function runChecksAsOperator(
     );
   }
 
-  // ---- share_links: no select policy for authenticated, paired with a
-  // real control row ----
-  // A bare "selecting share_links returns zero rows" assertion is not
-  // proof of anything when the table is empty -- it would pass identically
-  // whether the policy is correctly absent or simply missing by accident.
-  // Insert a real row via the service role first (which DOES have a
-  // read path, unlike any authenticated client), confirm the admin client
-  // can read it back, THEN confirm the signed-in operator gets zero rows
-  // for the exact same row that demonstrably exists.
+  // ---- share_links: no policy for authenticated beyond INSERT
+  // (0007_share_link_insert_and_caveats.sql) ----
+  // Invariant: share_links is unreadable and unwritable by any
+  // authenticated client via ordinary select/update/delete -- full stop,
+  // even within the clinic that created a row, even for a still-live link.
+  // Every read or write beyond insert goes through a SECURITY DEFINER
+  // function that checks clinic ownership itself: get_patient_share_links()
+  // (read), revoke_patient_share_links() (consent withdrawal),
+  // delete_patient_share_links() (erasure).
+  //
+  // This ended up narrower than Phase 7 first attempted: an earlier version
+  // added SELECT/UPDATE policies scoped to "own clinic AND still live," but
+  // that was empirically unworkable on this project, for two independent
+  // reasons documented in 0009_share_links_select_unworkable.sql and
+  // 0010_share_links_security_definer_writes.sql --
+  // (1) PostgreSQL validates an UPDATE's resulting row against the table's
+  //     SELECT policy even without RETURNING, so a SELECT policy requiring
+  //     `revoked_at is null` can never survive the very UPDATE that sets it.
+  // (2) PostgREST/PostgreSQL require SOME applicable SELECT policy to
+  //     target a row for UPDATE or DELETE at all -- without one, both
+  //     operations report success while silently affecting ZERO rows. A
+  //     bare "no error" from an update/delete call is therefore not proof
+  //     of anything; every positive control below confirms the actual
+  //     effect via the admin client, which bypasses RLS entirely.
+  //
+  // A bare "selecting share_links returns zero rows" assertion would also
+  // be proof of nothing on its own -- it would pass identically whether
+  // isolation is correct or a policy is simply missing -- so every negative
+  // assertion here is paired with proof via the admin client that the row
+  // genuinely exists (or genuinely changed) first.
   {
-    const tokenHash = createHash("sha256")
-      .update(`rls-check-${operatorLabel}-${Date.now()}-${Math.random()}`)
-      .digest("hex");
-    const { data: inserted, error: insertError } = await admin
-      .from("share_links")
-      .insert({
-        clinic_id: ownClinicId,
-        visit_id: ownClinicVisitId,
-        token_hash: tokenHash,
-        expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-      })
-      .select("id")
-      .single();
+    const makeProbe = async (clinicId: string) => {
+      const { data: patient, error: patientErr } = await admin
+        .from("patients")
+        .insert({
+          clinic_id: clinicId,
+          full_name: `RLS Check Share Link Probe ${operatorLabel} ${Date.now()}`,
+          consent_given_at: new Date().toISOString(),
+        })
+        .select("id")
+        .single();
+      if (patientErr || !patient) {
+        throw new Error(`could not create probe patient: ${patientErr?.message ?? "no row returned"}`);
+      }
+      const { data: visit, error: visitErr } = await admin
+        .from("visits")
+        .insert({ clinic_id: clinicId, patient_id: patient.id })
+        .select("id")
+        .single();
+      if (visitErr || !visit) {
+        throw new Error(`could not create probe visit: ${visitErr?.message ?? "no row returned"}`);
+      }
+      const liveHash = createHash("sha256").update(`rls-check-live-${clinicId}-${Date.now()}`).digest("hex");
+      const usedHash = createHash("sha256").update(`rls-check-used-${clinicId}-${Date.now()}`).digest("hex");
+      const { data: liveLink, error: liveErr } = await admin
+        .from("share_links")
+        .insert({
+          clinic_id: clinicId,
+          visit_id: visit.id,
+          token_hash: liveHash,
+          expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+        })
+        .select("id")
+        .single();
+      const { data: usedLink, error: usedErr } = await admin
+        .from("share_links")
+        .insert({
+          clinic_id: clinicId,
+          visit_id: visit.id,
+          token_hash: usedHash,
+          expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+          used_at: new Date().toISOString(),
+        })
+        .select("id")
+        .single();
+      if (liveErr || !liveLink || usedErr || !usedLink) {
+        throw new Error(`could not create probe share_links: ${liveErr?.message ?? usedErr?.message ?? "no row returned"}`);
+      }
+      return {
+        patientId: patient.id as string,
+        visitId: visit.id as string,
+        liveLinkId: liveLink.id as string,
+        usedLinkId: usedLink.id as string,
+      };
+    };
 
-    if (insertError || !inserted) {
-      fail(
-        tag("share_links control row (admin insert)"),
-        insertError?.message ?? "insert returned no row",
-      );
-    } else {
-      const { data: adminRead, error: adminReadError } = await admin
+    const ownProbe = await makeProbe(ownClinicId);
+    const otherProbe = await makeProbe(otherClinicId);
+
+    try {
+      // ---- select: neither probe's links are visible via a bare select,
+      // including the operator's own still-live link. ----
+      const { data: bareRead, error: bareReadError } = await client
         .from("share_links")
         .select("id")
-        .eq("id", inserted.id);
+        .in("id", [ownProbe.liveLinkId, ownProbe.usedLinkId, otherProbe.liveLinkId, otherProbe.usedLinkId]);
       assert(
-        !adminReadError && !!adminRead && adminRead.length === 1,
-        tag("service role CAN read the share_links control row"),
-        adminReadError
-          ? adminReadError.message
-          : `expected 1 row, got ${adminRead?.length ?? -1} -- control itself is broken`,
+        !bareReadError && !!bareRead && bareRead.length === 0,
+        tag("operator reads zero rows from share_links via a bare select, even for their own still-live link"),
+        bareReadError ? bareReadError.message : `expected 0 rows, got ${bareRead?.length ?? -1}`,
       );
 
-      const { data: operatorRead, error: operatorReadError } = await client
+      // ---- get_patient_share_links(): full history (live + used), own
+      // clinic only ----
+      const { data: ownRpcData, error: ownRpcError } = await client.rpc("get_patient_share_links", {
+        p_patient_id: ownProbe.patientId,
+      });
+      assert(
+        !ownRpcError && !!ownRpcData && ownRpcData.length === 2,
+        tag("get_patient_share_links returns both live AND used links for own clinic's patient"),
+        ownRpcError ? ownRpcError.message : `expected 2 rows, got ${ownRpcData?.length ?? -1}`,
+      );
+
+      const { data: otherRpcData, error: otherRpcError } = await client.rpc("get_patient_share_links", {
+        p_patient_id: otherProbe.patientId,
+      });
+      assert(
+        !otherRpcError && !!otherRpcData && otherRpcData.length === 0,
+        tag("get_patient_share_links returns zero rows for another clinic's patient"),
+        otherRpcError ? otherRpcError.message : `expected 0 rows, got ${otherRpcData?.length ?? -1}`,
+      );
+
+      // ---- revoke_patient_share_links(): revokes only the live link for
+      // own clinic, leaves the used link untouched; no-ops for another
+      // clinic's patient ----
+      const { data: otherRevokeData, error: otherRevokeError } = await client.rpc(
+        "revoke_patient_share_links",
+        { p_patient_id: otherProbe.patientId },
+      );
+      assert(
+        !otherRevokeError && !!otherRevokeData && otherRevokeData.length === 0,
+        tag("revoke_patient_share_links returns zero rows for another clinic's patient"),
+        otherRevokeError ? otherRevokeError.message : `expected 0 rows, got ${otherRevokeData?.length ?? -1}`,
+      );
+      const { data: otherLiveUntouched, error: otherLiveUntouchedError } = await admin
         .from("share_links")
+        .select("revoked_at")
+        .eq("id", otherProbe.liveLinkId)
+        .single();
+      assert(
+        !otherLiveUntouchedError && otherLiveUntouched?.revoked_at === null,
+        tag("another clinic's live share_links row is NOT revoked by a cross-clinic revoke attempt"),
+        otherLiveUntouchedError
+          ? otherLiveUntouchedError.message
+          : `expected revoked_at to still be null, got ${otherLiveUntouched?.revoked_at}`,
+      );
+
+      const { data: ownRevokeData, error: ownRevokeError } = await client.rpc("revoke_patient_share_links", {
+        p_patient_id: ownProbe.patientId,
+      });
+      assert(
+        !ownRevokeError &&
+          !!ownRevokeData &&
+          ownRevokeData.length === 1 &&
+          ownRevokeData[0].id === ownProbe.liveLinkId,
+        tag("revoke_patient_share_links revokes exactly the live link for own clinic's patient"),
+        ownRevokeError
+          ? ownRevokeError.message
+          : `expected exactly [liveLinkId], got ${JSON.stringify(ownRevokeData?.map((r) => r.id))}`,
+      );
+      const { data: ownStateAfterRevoke, error: ownStateAfterRevokeError } = await admin
+        .from("share_links")
+        .select("id, revoked_at")
+        .in("id", [ownProbe.liveLinkId, ownProbe.usedLinkId]);
+      const ownLiveRow = ownStateAfterRevoke?.find((r) => r.id === ownProbe.liveLinkId);
+      const ownUsedRow = ownStateAfterRevoke?.find((r) => r.id === ownProbe.usedLinkId);
+      assert(
+        !ownStateAfterRevokeError && !!ownLiveRow?.revoked_at && ownUsedRow?.revoked_at === null,
+        tag("own clinic's live link is actually revoked, and the used link is left untouched"),
+        ownStateAfterRevokeError
+          ? ownStateAfterRevokeError.message
+          : `live.revoked_at=${ownLiveRow?.revoked_at}, used.revoked_at=${ownUsedRow?.revoked_at}`,
+      );
+
+      // ---- delete_patient_share_links(): removes every link (live and
+      // used alike) for own clinic; no-ops for another clinic's patient ----
+      const { data: otherDeleteData, error: otherDeleteError } = await client.rpc(
+        "delete_patient_share_links",
+        { p_patient_id: otherProbe.patientId },
+      );
+      assert(
+        !otherDeleteError && !!otherDeleteData && otherDeleteData.length === 0,
+        tag("delete_patient_share_links returns zero rows for another clinic's patient"),
+        otherDeleteError ? otherDeleteError.message : `expected 0 rows, got ${otherDeleteData?.length ?? -1}`,
+      );
+      const { data: otherStillExists, error: otherStillExistsError } = await admin
+        .from("share_links")
+        .select("id")
+        .in("id", [otherProbe.liveLinkId, otherProbe.usedLinkId]);
+      assert(
+        !otherStillExistsError && !!otherStillExists && otherStillExists.length === 2,
+        tag("another clinic's share_links rows still exist after a cross-clinic delete attempt"),
+        otherStillExistsError
+          ? otherStillExistsError.message
+          : `expected 2 rows still present, got ${otherStillExists?.length ?? -1}`,
+      );
+
+      const { data: ownDeleteData, error: ownDeleteError } = await client.rpc("delete_patient_share_links", {
+        p_patient_id: ownProbe.patientId,
+      });
+      assert(
+        !ownDeleteError && !!ownDeleteData && ownDeleteData.length === 2,
+        tag("delete_patient_share_links removes both the live and used links for own clinic's patient"),
+        ownDeleteError ? ownDeleteError.message : `expected 2 rows, got ${ownDeleteData?.length ?? -1}`,
+      );
+      const { data: ownGone, error: ownGoneError } = await admin
+        .from("share_links")
+        .select("id")
+        .in("id", [ownProbe.liveLinkId, ownProbe.usedLinkId]);
+      assert(
+        !ownGoneError && !!ownGone && ownGone.length === 0,
+        tag("own clinic's share_links rows are actually gone after erasure's delete"),
+        ownGoneError ? ownGoneError.message : `expected 0 rows remaining, got ${ownGone?.length ?? -1}`,
+      );
+    } finally {
+      // share_links rows cascade-delete with their visit
+      // (0001_init.sql: on delete cascade), covering whichever of the two
+      // probes' links survived the assertions above (own's are already
+      // gone; other's are cleaned up here).
+      await admin.from("visits").delete().eq("id", ownProbe.visitId);
+      await admin.from("patients").delete().eq("id", ownProbe.patientId);
+      await admin.from("visits").delete().eq("id", otherProbe.visitId);
+      await admin.from("patients").delete().eq("id", otherProbe.patientId);
+    }
+  }
+
+  // ---- DPDP: consent withdrawal, erasure, and export are clinic-scoped ----
+  // Each check pairs a negative control (clinic B patient, rejected) with a
+  // positive control (clinic A's own patient, succeeds), using disposable
+  // patient fixtures created just for this check so the shared seeded
+  // fixtures above are left untouched for the rest of the script.
+  {
+    const makeProbePatient = async (clinicId: string) => {
+      const { data, error } = await admin
+        .from("patients")
+        .insert({
+          clinic_id: clinicId,
+          full_name: `RLS Check DPDP Probe ${operatorLabel} ${Date.now()}`,
+          consent_given_at: new Date().toISOString(),
+        })
+        .select("id")
+        .single();
+      if (error || !data) {
+        throw new Error(`could not create DPDP probe patient: ${error?.message ?? "no row returned"}`);
+      }
+      return data.id as string;
+    };
+
+    const ownPatientId = await makeProbePatient(ownClinicId);
+    const otherPatientId = await makeProbePatient(otherClinicId);
+
+    try {
+      // ---- consent withdrawal ----
+      const { data: otherWithdraw, error: otherWithdrawError } = await client
+        .from("patients")
+        .update({ consent_withdrawn_at: new Date().toISOString() })
+        .eq("id", otherPatientId)
         .select("id");
       assert(
-        !operatorReadError && !!operatorRead && operatorRead.length === 0,
-        tag("operator reads zero rows from share_links despite a real row existing"),
-        operatorReadError
-          ? operatorReadError.message
-          : `expected 0 rows, got ${operatorRead?.length ?? -1}`,
+        !otherWithdrawError && !!otherWithdraw && otherWithdraw.length === 0,
+        tag("cannot withdraw consent for another clinic's patient"),
+        otherWithdrawError
+          ? otherWithdrawError.message
+          : `expected 0 rows affected, got ${otherWithdraw?.length ?? -1}`,
       );
 
-      await admin.from("share_links").delete().eq("id", inserted.id);
+      const { data: ownWithdraw, error: ownWithdrawError } = await client
+        .from("patients")
+        .update({ consent_withdrawn_at: new Date().toISOString() })
+        .eq("id", ownPatientId)
+        .select("id");
+      assert(
+        !ownWithdrawError && !!ownWithdraw && ownWithdraw.length === 1,
+        tag("can withdraw consent for own clinic's patient"),
+        ownWithdrawError
+          ? ownWithdrawError.message
+          : `expected 1 row affected, got ${ownWithdraw?.length ?? -1}`,
+      );
+
+      // ---- export (read path: full patient row) ----
+      const { data: otherExportRead, error: otherExportReadError } = await client
+        .from("patients")
+        .select("id")
+        .eq("id", otherPatientId);
+      assert(
+        !otherExportReadError && !!otherExportRead && otherExportRead.length === 0,
+        tag("cannot read another clinic's patient for export"),
+        otherExportReadError
+          ? otherExportReadError.message
+          : `expected 0 rows, got ${otherExportRead?.length ?? -1}`,
+      );
+
+      const { data: ownExportRead, error: ownExportReadError } = await client
+        .from("patients")
+        .select("id")
+        .eq("id", ownPatientId);
+      assert(
+        !ownExportReadError && !!ownExportRead && ownExportRead.length === 1,
+        tag("can read own clinic's patient for export"),
+        ownExportReadError
+          ? ownExportReadError.message
+          : `expected 1 row, got ${ownExportRead?.length ?? -1}`,
+      );
+
+      // ---- erasure (delete path) ----
+      const { data: otherErase, error: otherEraseError } = await client
+        .from("patients")
+        .delete()
+        .eq("id", otherPatientId)
+        .select("id");
+      assert(
+        !otherEraseError && !!otherErase && otherErase.length === 0,
+        tag("cannot erase another clinic's patient"),
+        otherEraseError
+          ? otherEraseError.message
+          : `expected 0 rows affected, got ${otherErase?.length ?? -1}`,
+      );
+
+      const { data: ownErase, error: ownEraseError } = await client
+        .from("patients")
+        .delete()
+        .eq("id", ownPatientId)
+        .select("id");
+      assert(
+        !ownEraseError && !!ownErase && ownErase.length === 1,
+        tag("can erase own clinic's patient"),
+        ownEraseError ? ownEraseError.message : `expected 1 row affected, got ${ownErase?.length ?? -1}`,
+      );
+    } finally {
+      // ownPatientId was (expected to be) deleted by the positive control
+      // above; otherPatientId was never touched by client (RLS rejected
+      // it), so the admin client cleans up whichever of the two survived.
+      await admin.from("patients").delete().eq("id", ownPatientId);
+      await admin.from("patients").delete().eq("id", otherPatientId);
     }
   }
 

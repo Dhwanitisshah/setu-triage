@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { advanceVisitStatus } from "@/app/(app)/queue/actions";
 import {
@@ -185,9 +186,16 @@ function QueueRowCard({
 
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-baseline gap-x-2">
-            <span className="truncate font-medium">{row.full_name}</span>
+            <Link href={`/patients/${row.patient_id}`} className="truncate font-medium underline-offset-2 hover:underline">
+              {row.full_name}
+            </Link>
             {row.age !== null && (
               <span className="text-xs text-black/60 dark:text-white/60">{row.age}y</span>
+            )}
+            {row.consent_withdrawn && (
+              <span className="rounded border border-yellow-600 px-1.5 py-0.5 text-xs font-medium text-yellow-800 dark:border-yellow-500 dark:text-yellow-400">
+                Consent withdrawn
+              </span>
             )}
           </div>
           <p className="truncate text-sm text-black/70 dark:text-white/70">

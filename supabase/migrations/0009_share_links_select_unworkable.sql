@@ -1,0 +1,24 @@
+-- 0009_share_links_select_unworkable.sql
+-- Corrects 0008_dpdp_consent_lifecycle.sql: share_links_select (scoped to
+-- clinic_id + used_at is null + revoked_at is null) turned out to make
+-- consent withdrawal's revoke UPDATE impossible, not just narrower.
+--
+-- Empirically verified against this project: PostgREST's UPDATE path
+-- validates the row's POST-update state against the table's SELECT
+-- policy/policies even when the request has no `.select()` (no RETURNING,
+-- `Prefer: return=minimal`). Since share_links_select required
+-- `revoked_at is null`, the instant an UPDATE set revoked_at to a
+-- timestamp, the resulting row stopped satisfying that policy and
+-- PostgreSQL rejected the write with "new row violates row-level security
+-- policy for table \"share_links\"" -- on every attempt, not just ones
+-- requesting a return value.
+--
+-- This turned out to be one symptom of a larger problem, fully resolved in
+-- 0010_share_links_security_definer_writes.sql: it is not enough to simply
+-- drop the SELECT policy either, because PostgREST/PostgreSQL also require
+-- a role to have SOME applicable SELECT policy to target a row for UPDATE
+-- or DELETE at all -- without one, both operations silently affect zero
+-- rows (no error) rather than actually writing. See 0010 for the real fix
+-- (SECURITY DEFINER functions for every share_links mutation/read beyond
+-- the original INSERT policy).
+drop policy if exists share_links_select on share_links;
