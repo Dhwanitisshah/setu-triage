@@ -11,4 +11,4 @@ key design decisions as they are made.
 ## Components
 
 - `web/` — Next.js frontend and API routes
-- `triage-service/` — FastAPI triage model service (Phase 8)
+- `triage-service/` — placeholder for the predictive model service (Phase 9, not yet built)
