@@ -1,6 +1,11 @@
 # Setu
 
-A DPDP-compliant urgency triage companion for India's small and rural clinics.
+A DPDP-focused urgency triage companion for India's small and rural clinics.
+Working prototype.
+
+![Setu triage queue with patients grouped into red, yellow and green urgency bands](docs/images/queue.jpg)
+
+_The live queue. All patients are fictional; bands and scores come from the rules engine._
 
 ## Current state
 
@@ -11,6 +16,64 @@ agreement with Groq. Summaries are stored with the triage result; no screen
 displays them yet. See [docs/DPDP.md](docs/DPDP.md) and
 [docs/AI_SUMMARY_PHASE8.md](docs/AI_SUMMARY_PHASE8.md). `tsc --noEmit` is
 clean and the test suite passes (229 tests, 16 files) as of this writing.
+
+## Running locally
+
+You need Node.js 22.12+ or 24, the
+[Supabase CLI](https://supabase.com/docs/guides/cli), and a Supabase project
+used only for development. The seed script deletes and recreates its two test
+clinics, so never point it at real patient data.
+
+1. Install dependencies. The root install is needed by the scripts in `scripts/`.
+
+   ```bash
+   npm install
+   cd web && npm install
+   ```
+
+2. From `web/`, copy the environment template, then fill in the Supabase URL,
+   anon key and service-role key. Leave `AI_SUMMARY_ENABLED` empty.
+
+   ```bash
+   cp .env.example .env.local
+   ```
+
+   Add two passwords of your choice for the test operators:
+
+   ```bash
+   SEED_PASSWORD_A=...
+   SEED_PASSWORD_B=...
+   ```
+
+3. From the repo root, apply the database migrations.
+
+   ```bash
+   supabase link --project-ref <your-project-ref>
+   supabase db push
+   ```
+
+4. From `web/`, seed the test clinics and start the app. The seed script prints
+   both operator passwords when it finishes.
+
+   ```bash
+   npm run db:seed
+   npm run dev
+   ```
+
+5. Open <http://localhost:3000> and sign in as `operator-a@setu.test` with
+   `SEED_PASSWORD_A`. Seeded patients start as "Not yet triaged"; add one
+   through **New intake** to see it scored and placed in the queue.
+
+### Checks
+
+Run from `web/`:
+
+```bash
+npm run lint
+npm run typecheck
+npm test
+npm run rls:check   # 32 clinic-isolation checks, run as each of the two test operators
+```
 
 ## Structure
 
